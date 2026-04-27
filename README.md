@@ -1,15 +1,20 @@
 # nws-rs
 
-Small Rust HTTP service that exposes a single endpoint, `GET /weather`, and returns a normalized weather response using the U.S. National Weather Service (NWS) API.
+Rust HTTP service that fetches weather from the U.S. National Weather Service (NWS) API.
+
+The service supports:
+- direct weather lookup by latitude/longitude
+- storing named cities in memory
+- weather lookup by stored city name
 
 ## What this service does
-- Accepts latitude/longitude query params.
-- Calls NWS `points` API to resolve the location’s `forecastHourly` endpoint.
-- Calls the hourly forecast endpoint and reads the first period.
-- Returns a compact JSON payload:
-  - `forecast`: short text forecast
-  - `temperature`: numeric temperature from NWS
-  - `temperature_class`: derived classification (`cold`, `moderate`, `hot`, `unknown`)
+- `GET /weather?lat=<f64>&lon=<f64>` fetches weather for explicit coordinates.
+- `PUT /city/{name}` stores coordinates for a city name in an in-memory map.
+- `GET /weather/{city}` fetches weather for a previously stored city.
+- Weather responses are normalized to:
+  - `forecast`
+  - `temperature`
+  - `temperature_class` (`cold`, `moderate`, `hot`, `unknown`)
 
 ## Tech stack
 - Rust (edition 2024)
@@ -32,11 +37,24 @@ cargo build
 cargo run
 ```
 
-Server binds to `127.0.0.1:3000`.
+Server listens on the loopback interface, port `3000`.
 
-### Example request
+### Example requests
+Store a city:
+```bash
+curl -X PUT "http://127.0.0.1:3000/city/portland" \
+  -H "content-type: application/json" \
+  -d '{"lat":45.523062,"lon":-122.676482}'
+```
+
+Get weather by coordinates:
 ```bash
 curl "http://127.0.0.1:3000/weather?lat=37.7749&lon=-122.4194"
+```
+
+Get weather by city name:
+```bash
+curl "http://127.0.0.1:3000/weather/portland"
 ```
 
 ### Example response shape
@@ -51,6 +69,7 @@ curl "http://127.0.0.1:3000/weather?lat=37.7749&lon=-122.4194"
 ## API contract
 
 ### `GET /weather`
+Gets weather for coordinates passed as query params.
 
 #### Query parameters
 - `lat` (required, `f64`)
@@ -64,8 +83,40 @@ curl "http://127.0.0.1:3000/weather?lat=37.7749&lon=-122.4194"
   - `temperature: integer`
 
 #### Error behavior
-- Handler returns a string error body on failure.
+- On failure, handler returns an error string body.
 - Upstream/network/parse failures in NWS calls are propagated via `anyhow` and mapped to a string response by the route handler.
+
+### `PUT /city/{name}`
+Stores coordinates for a city in memory.
+
+#### Path parameters
+- `name` (required, string; stored case-insensitively by converting to lowercase)
+
+#### Request body
+```json
+{
+  "lat": 45.523062,
+  "lon": -122.676482
+}
+```
+
+#### Success response
+- HTTP `200`
+- JSON string message:
+  - `"Stored coordinates for <name>"`
+
+### `GET /weather/{city}`
+Gets weather using coordinates previously stored for `{city}`.
+
+#### Path parameters
+- `city` (required, string; lookup is case-insensitive)
+
+#### Success response
+- HTTP `200`
+- JSON weather payload (same shape as `GET /weather`)
+
+#### Error behavior
+- If city is missing from in-memory state, returns error string (`City '<name>' not found`), mapped by Axum to a `400` response in current implementation.
 
 ## Temperature classification logic
 
@@ -86,14 +137,28 @@ Classification uses the unit from NWS (`temperatureUnit`):
 Current implementation is a single binary crate, with all application logic in `src/main.rs`.
 
 - `main`
-  - Creates an Axum router with one route (`/weather`).
-  - Binds a Tokio TCP listener on `127.0.0.1:3000`.
+  - Initializes shared app state (`AppState`) containing an `RwLock<HashMap<String, LocationQuery>>` for city storage.
+  - Creates an Axum router with three routes:
+    - `GET /weather`
+    - `GET /weather/{city}`
+    - `PUT /city/{name}`
+  - Binds a Tokio TCP listener on loopback port `3000`.
   - Starts serving requests with `axum::serve`.
+
+- `put_city`
+  - Extracts `{name}` from path and `LocationQuery` from JSON body.
+  - Stores city coordinates in shared state under a lowercase key.
+  - Returns a confirmation message.
 
 - `get_weather`
   - Extracts query parameters into `LocationQuery { lat, lon }`.
   - Calls `fetch_nws_weather`.
   - Converts the domain result into `Json<WeatherResponse>` or string error.
+
+- `get_weather_by_city`
+  - Looks up `{city}` in shared state (lowercase key).
+  - If found, calls `fetch_nws_weather` with stored coordinates.
+  - If missing, returns `Err(String)` which currently maps to `400`.
 
 - `fetch_nws_weather`
   - Builds a `reqwest::Client` with:
@@ -124,6 +189,12 @@ cargo test
 cargo test test_weather::test_get_weather -- --exact
 ```
 
+Other targeted tests:
+```bash
+cargo test test_weather::test_city_workflow -- --exact
+cargo test test_weather::test_city_not_found -- --exact
+```
+
 ### Format check
 ```bash
 cargo fmt --all -- --check
@@ -136,7 +207,9 @@ cargo clippy --all-targets --all-features
 
 ## Testing notes
 - Tests use `axum-test::TestServer` with the in-process router.
-- The current integration-style test triggers real NWS requests through handler logic, so test reliability depends on network and upstream API availability.
+- Weather tests trigger real NWS requests through handler logic, so reliability depends on network and upstream API availability.
+- `test_city_workflow` validates storing a city and then fetching its weather.
+- `test_city_not_found` validates missing-city behavior (`400` in current Axum error mapping).
 
 ## Dependency note
 - `rovo` is declared in `Cargo.toml` but is not currently used in `src/main.rs`.
