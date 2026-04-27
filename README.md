@@ -116,7 +116,7 @@ Gets weather using coordinates previously stored for `{city}`.
 - JSON weather payload (same shape as `GET /weather`)
 
 #### Error behavior
-- If city is missing from in-memory state, returns error string (`City '<name>' not found`), mapped by Axum to a `400` response in current implementation.
+- If city is missing from in-memory state, returns error string (`City '<name>' not found`), mapped by Axum to a `404` response in current implementation.
 
 ## Temperature classification logic
 
@@ -168,6 +168,38 @@ Current implementation is a single binary crate, with all application logic in `
   - Extracts `properties.forecastHourly`.
   - Calls that hourly URL.
   - Reads `properties.periods[0]` and maps data into `WeatherResponse`.
+
+### Core Architecture
+
+This `main.rs` file implements a Rust web server using the **Axum** framework that proxies the National Weather Service (NWS) API and manages an in-memory database of city coordinates.
+
+1.  **State Management (`AppState`)**:
+    *   It uses a `HashMap` wrapped in a `RwLock` and `Arc`. This allows thread-safe, concurrent access to a "database" of cities. `RwLock` allows many readers at once but only one writer.
+
+2.  **API Endpoints**:
+    *   `GET /weather`: Fetches weather based on `lat` and `lon` query parameters.
+    *   `PUT /city/{name}`: Stores a city's coordinates in the internal state.
+    *   `GET /weather/{city}`: Looks up a city's coordinates from the state and then fetches its weather from the NWS.
+
+### Key Components
+
+*   **`fetch_nws_weather`**: The engine of the app. It performs a two-step process required by the NWS:
+    1.  Hits the `/points` endpoint to convert coordinates into a specific forecast URL.
+    2.  Hits that specific URL to get the actual weather data.
+    3.  Categorizes the temperature (e.g., "hot", "cold", "moderate").
+
+*   **Handlers**:
+    *   `put_city`: Uses `Path` and `Json` extractors to receive data and updates the shared `HashMap`.
+    *   `get_weather_by_city`: Demonstrates error handling in Axum by returning a `Result` where the error is a tuple of `(StatusCode, String)`. This ensures a `404` is returned if a city is missing.
+
+*   **Type Safety**:
+    *   The code uses `serde` to automatically convert JSON requests into Rust structs (`LocationQuery`) and back into JSON responses (`WeatherResponse`).
+
+### Testing
+The file includes an integrated test suite using `axum_test`. It spins up a `TestServer` to verify:
+*   Direct weather fetching by coordinates.
+*   The full workflow of storing a city and then requesting its weather.
+*   Proper error responses (404) for unknown cities.
 
 ## Project layout
 ```text
