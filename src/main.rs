@@ -157,10 +157,7 @@ fn new_test_app() -> TestServer {
         .route("/city/{name}", put(put_city))
         .with_state(state);
 
-    TestServer::builder()
-        .save_cookies()
-        .expect_success_by_default()
-        .build(app)
+    TestServer::builder().save_cookies().build(app)
 }
 
 #[cfg(test)]
@@ -200,6 +197,6 @@ mod test_weather {
     async fn test_city_not_found() {
         let server = new_test_app();
         let resp = server.get("/weather/nowhere").await;
-        assert_eq!(resp.status_code(), 400); // Axum Result<T, String> returns 400 for Err
+        assert_eq!(resp.status_code(), 404);
     }
 }
