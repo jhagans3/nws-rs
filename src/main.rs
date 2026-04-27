@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    http::StatusCode,
     routing::{get, put},
 };
 use serde::{Deserialize, Serialize};
@@ -56,8 +57,8 @@ async fn put_city(
     Json(format!("Stored coordinates for {}", name))
 }
 
-async fn get_weather(query: Query<LocationQuery>) -> Result<Json<WeatherResponse>, String> {
-    fetch_nws_weather(query.lat, query.lon)
+async fn get_weather(Query(params): Query<LocationQuery>) -> Result<Json<WeatherResponse>, String> {
+    fetch_nws_weather(params.lat, params.lon)
         .await
         .map(Json)
         .map_err(|e| e.to_string())
@@ -66,7 +67,7 @@ async fn get_weather(query: Query<LocationQuery>) -> Result<Json<WeatherResponse
 async fn get_weather_by_city(
     Path(city): Path<String>,
     State(state): State<Arc<AppState>>,
-) -> Result<Json<WeatherResponse>, String> {
+) -> Result<Json<WeatherResponse>, (StatusCode, String)> {
     let coords = {
         let cities = state.cities.read().unwrap();
         cities.get(&city.to_lowercase()).cloned()
@@ -76,14 +77,13 @@ async fn get_weather_by_city(
         fetch_nws_weather(lat, lon)
             .await
             .map(Json)
-            .map_err(|e| e.to_string())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
     } else {
-        Err(format!("City '{}' not found", city))
+        Err((StatusCode::NOT_FOUND, format!("City '{}' not found", city)))
     }
 }
 
 async fn fetch_nws_weather(lat: f64, lon: f64) -> Result<WeatherResponse> {
-    // let client = reqwest::Client::new();
     let client = reqwest::Client::builder()
         .user_agent("RustWeatherApp/1.0 (contact: your@email.com)")
         .timeout(Duration::from_secs(5))
@@ -159,7 +159,7 @@ fn new_test_app() -> TestServer {
 
     TestServer::builder()
         .save_cookies()
-        // .expect_success_by_default()
+        .expect_success_by_default()
         .build(app)
 }
 
